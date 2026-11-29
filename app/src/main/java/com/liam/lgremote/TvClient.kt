@@ -26,8 +26,6 @@ enum class TvState { NOT_SET_UP, CONNECTING, PAIRING, CONNECTED, OFFLINE }
 
 data class TvInput(val id: String, val label: String, val connected: Boolean)
 
-data class BtDevice(val name: String, val address: String, val connected: Boolean)
-
 /**
  * The TV's certificate is self-signed, so instead of trusting everything we remember its fingerprint the
  * first time we pair and only trust that one afterwards.
@@ -66,9 +64,6 @@ object TvClient {
         "READ_RUNNING_APPS", "READ_TV_CHANNEL_LIST", "READ_POWER_STATE", "READ_COUNTRY_INFO",
         "READ_INSTALLED_APPS", "READ_SETTINGS", "WRITE_NOTIFICATION_TOAST"
     )
-
-    // Needed to see and connect Bluetooth devices. If the TV objects to them we retry without.
-    private val EXTRA_PERMISSIONS = listOf("CONTROL_BLUETOOTH", "CHECK_BLUETOOTH_DEVICE")
 
     // kind -> text to look for in the app's name on the TV
     private val APP_MATCH = listOf("iplayer" to "iplayer", "emby" to "emby", "netflix" to "netflix")
@@ -175,6 +170,10 @@ object TvClient {
     fun stop() {
         synchronized(lock) {
             active = false
+            recording = false
+            rec.clear()
+            macroRunning = false
+            main.removeCallbacks(macroStep)
             gen++
             main.removeCallbacks(retry)
             closeLocked()
@@ -197,7 +196,6 @@ object TvClient {
             Prefs.setStr(app, "ip", ip)
             if (old != ip) {
                 for (k in listOf("key", "pin", "mac", "model")) Prefs.setStr(app, k, "")
-                Prefs.setBool(app, "permsExtra", true)
                 modelName = ""
             }
             gen++
@@ -212,7 +210,6 @@ object TvClient {
     /** Forget the pairing but keep the TV's address. The TV will ask to accept the connection again. */
     fun pairAgain() {
         synchronized(lock) {
-            Prefs.setBool(app, "permsExtra", true)
             Prefs.setStr(app, "key", "")
             Prefs.setStr(app, "pin", "")
             gen++
@@ -227,6 +224,7 @@ object TvClient {
 
     /** Presses a remote button. Returns false if it could not be sent. */
     fun button(name: String): Boolean {
+        if (recording) recordStep(name)
         val p = pointerWs
         if (state == TvState.CONNECTED) {
             if (p != null) return p.send("type:button\nname:$name\n\n")
@@ -328,71 +326,133 @@ object TvClient {
         return "Waking the TV\u2026"
     }
 
-    // ------------------------------------------------------------ headphones
+    // ------------------------------------------------------------ headphones sequence
+    // The TV's own menus are the only way to connect Bluetooth headphones, so we record the button presses
+    // you make once and replay them, with the same pauses, from the Headphones button.
 
     private fun notice(m: String) {
         main.post { onNotice?.invoke(m) }
     }
 
-    /** Lists the TV's paired Bluetooth devices, if the TV lets us see them. [done] gets (devices, error). */
-    fun listBluetoothDevices(done: (List<BtDevice>?, String) -> Unit) {
-        if (state != TvState.CONNECTED) {
-            kick()
-            done(null, "not connected to the TV")
-            return
+    @Volatile
+    var recording = false
+        private set
+
+    @Volatile
+    var recordedSteps = 0
+        private set
+    private val rec = ArrayList<Pair<String, Long>>()
+    private var lastRecAt = 0L
+    private var macroRunning = false
+    private var macroSteps: List<Pair<String, Long>> = emptyList()
+    private var macroIdx = 0
+
+    private fun encode(steps: List<Pair<String, Long>>): String =
+        steps.joinToString(";") { it.first + ":" + it.second }
+
+    private fun decode(s: String): List<Pair<String, Long>> =
+        s.split(";").mapNotNull { part ->
+            val bits = part.split(":")
+            if (bits.size == 2 && bits[0].isNotEmpty()) Pair(bits[0], bits[1].toLongOrNull() ?: 0L) else null
         }
-        val sent = request("ssap://com.webos.service.bluetooth2/device/getStatus", JSONObject()) { ok, p ->
-            val arr = p.optJSONArray("devices")
-            if (!ok || arr == null) {
-                val err = p.optString("error").ifEmpty { "no device list returned" }
-                logIt("Bluetooth device list failed: $err")
-                done(null, err)
+
+    fun hasSequence(): Boolean = Prefs.str(app, "macroHp").isNotEmpty()
+
+    fun startRecording() {
+        synchronized(lock) {
+            macroRunning = false
+            main.removeCallbacks(macroStep)
+            rec.clear()
+            lastRecAt = 0L
+            recordedSteps = 0
+            recording = true
+        }
+        main.post { onChange?.invoke() }
+    }
+
+    /** Stops recording and saves the sequence. Returns how many steps were saved (0 keeps any earlier sequence). */
+    fun stopRecording(): Int {
+        var n = 0
+        synchronized(lock) {
+            recording = false
+            if (rec.isNotEmpty()) {
+                Prefs.setStr(app, "macroHp", encode(rec))
+                logIt("Saved headphones sequence: " + rec.joinToString(" ") { it.first })
+                n = rec.size
+            }
+            rec.clear()
+        }
+        main.post { onChange?.invoke() }
+        return n
+    }
+
+    private fun recordStep(name: String) {
+        synchronized(lock) {
+            if (!recording) return
+            val now = System.currentTimeMillis()
+            rec.add(Pair(name, if (rec.isEmpty()) 0L else now - lastRecAt))
+            lastRecAt = now
+            recordedSteps = rec.size
+        }
+        main.post { onChange?.invoke() }
+    }
+
+    private val macroStep = object : Runnable {
+        override fun run() {
+            if (!macroRunning) return
+            val key = macroSteps[macroIdx].first
+            if (!button(key)) {
+                macroRunning = false
+                notice("Stopped: lost connection to the TV")
+                return
+            }
+            macroIdx++
+            if (macroIdx < macroSteps.size) {
+                main.postDelayed(this, macroSteps[macroIdx].second.coerceIn(350L, 3000L))
             } else {
-                val list = ArrayList<BtDevice>()
-                for (i in 0 until arr.length()) {
-                    val d = arr.optJSONObject(i) ?: continue
-                    val addr = d.optString("address")
-                    if (addr.isEmpty() || !d.optBoolean("paired", true)) continue
-                    val name = d.optString("name").ifEmpty { addr }
-                    val profiles = d.optJSONArray("connectedProfiles")
-                    list.add(BtDevice(name, addr, profiles != null && profiles.length() > 0))
+                macroRunning = false
+                main.postDelayed({ checkSoundOutput() }, 4000)
+            }
+        }
+    }
+
+    /** Replays the recorded sequence (tap again to stop). Returns a short message to show. */
+    fun runHeadphones(): String {
+        return synchronized(lock) {
+            if (recording) {
+                "Finish recording first (tap the red bar at the top)"
+            } else if (macroRunning) {
+                macroRunning = false
+                main.removeCallbacks(macroStep)
+                "Stopped"
+            } else {
+                val steps = decode(Prefs.str(app, "macroHp"))
+                if (steps.isEmpty()) {
+                    "No sequence yet. Open the TV menu and choose Record headphones sequence."
+                } else if (state != TvState.CONNECTED) {
+                    kick()
+                    "Not connected to the TV yet"
+                } else {
+                    macroSteps = steps
+                    macroIdx = 0
+                    macroRunning = true
+                    main.post(macroStep)
+                    "Connecting headphones\u2026 (tap again to stop)"
                 }
-                logIt("Bluetooth devices found: " + list.size)
-                done(list, "")
             }
         }
-        if (!sent) done(null, "not connected to the TV")
     }
 
-    /**
-     * One-tap headphones. If a device was chosen, asks the TV to connect it first. Then switches the TV's
-     * sound output to Bluetooth. Returns a short message to show.
-     */
-    fun headphones(): String {
-        if (state != TvState.CONNECTED) {
-            kick()
-            return "Not connected to the TV yet"
-        }
-        val addr = Prefs.str(app, "hpAddr")
-        if (addr.isEmpty()) {
-            routeToBluetooth()
-            return "Sound sent to Bluetooth"
-        }
-        request("ssap://com.webos.service.bluetooth2/a2dp/connect", JSONObject().put("address", addr)) { ok, p ->
-            if (ok) {
-                logIt("Headphone connect accepted")
+    /** After the sequence has run, report where the TV's sound is going. */
+    private fun checkSoundOutput() {
+        request("ssap://com.webos.service.apiadapter/audio/getSoundOutput") { ok, p ->
+            val out = p.optString("soundOutput")
+            if (ok && out.isNotEmpty()) {
+                logIt("Sound output: $out")
+                notice(if (out == "bt_soundbar") "Headphones connected" else "TV sound is on: $out")
             } else {
-                logIt("Headphone connect refused: " + p.optString("error"))
-                notice("The TV wouldn't connect the headphones. Connect them on the TV once, then tap again.")
+                logIt("Sound output check failed: " + p.optString("error"))
             }
-        }
-        main.postDelayed({ routeToBluetooth() }, 2500)
-        return "Connecting " + Prefs.str(app, "hpName").ifEmpty { "headphones" } + "\u2026"
-    }
-
-    private fun routeToBluetooth() {
-        request("ssap://audio/changeSoundOutput", JSONObject().put("output", "bt_soundbar")) { ok, p ->
-            if (!ok) logIt("Sound output change failed: " + p.optString("error"))
         }
     }
 
@@ -486,11 +546,10 @@ object TvClient {
     }
 
     private fun registerMessage(): String {
-        val perms = if (Prefs.bool(app, "permsExtra", true)) PERMISSIONS + EXTRA_PERMISSIONS else PERMISSIONS
         val manifest = JSONObject()
             .put("manifestVersion", 1)
             .put("appVersion", "1.0")
-            .put("permissions", JSONArray(perms))
+            .put("permissions", JSONArray(PERMISSIONS))
         val payload = JSONObject()
             .put("forcePairing", false)
             .put("pairingType", "PROMPT")
@@ -549,14 +608,6 @@ object TvClient {
                 if (err.startsWith("401") && Prefs.str(app, "key").isNotEmpty()) {
                     // The TV no longer knows our key. Forget it and pair again.
                     Prefs.setStr(app, "key", "")
-                    gen++
-                    closeLocked()
-                    state = TvState.OFFLINE
-                    connectLocked()
-                } else if (Prefs.bool(app, "permsExtra", true)) {
-                    // Maybe the TV dislikes the extra Bluetooth permissions. Try once without them.
-                    Prefs.setBool(app, "permsExtra", false)
-                    logIt("Retrying without Bluetooth permissions")
                     gen++
                     closeLocked()
                     state = TvState.OFFLINE

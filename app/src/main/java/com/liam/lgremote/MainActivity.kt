@@ -267,7 +267,7 @@ class MainActivity : Activity() {
             setTextColor(col("#CFCFCF"))
             gravity = Gravity.END
             setPadding(dp(8), dp(4), dp(8), dp(8))
-            setOnClickListener { showMenu() }
+            setOnClickListener { if (TvClient.recording) finishRecording() else showMenu() }
         }
         root.addView(statusView, 0, LinearLayout.LayoutParams(MATCH, WRAP))
 
@@ -302,7 +302,7 @@ class MainActivity : Activity() {
             contentDescription = "Headphones"
             setOnClickListener {
                 buzz(it)
-                toast(TvClient.headphones())
+                toast(TvClient.runHeadphones())
             }
         }
         page.addView(
@@ -473,7 +473,13 @@ class MainActivity : Activity() {
         val sb = SpannableStringBuilder("\u25CF ")
         sb.setSpan(ForegroundColorSpan(col(dot)), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         sb.append(text)
-        statusView.text = sb
+        if (TvClient.recording) {
+            val rb = SpannableStringBuilder("\u25CF Recording: " + TvClient.recordedSteps + " steps. Tap here to finish")
+            rb.setSpan(ForegroundColorSpan(col("#FF4D4F")), 0, rb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            statusView.text = rb
+        } else {
+            statusView.text = sb
+        }
 
         val alpha = if (st == TvState.CONNECTED) 1f else 0.45f
         remotePage.alpha = alpha
@@ -498,11 +504,11 @@ class MainActivity : Activity() {
         val inverted = Prefs.bool(this, "invScroll", false)
         val cur = Prefs.int(this, "scrollUnit", 5)
         val idx = speeds.indexOfFirst { it.second == cur }.coerceAtLeast(0)
-        val hp = Prefs.str(this, "hpName")
+        val recLabel = if (TvClient.hasSequence()) "Re-record headphones sequence" else "Record headphones sequence"
         val items = listOf<Pair<String, () -> Unit>>(
             "Reconnect now" to { TvClient.connect() },
             "Wake TV" to { toast(TvClient.wake()) },
-            "Choose headphones" + (if (hp.isNotEmpty()) " ($hp)" else "") to { chooseHeadphones() },
+            recLabel to { startRecordingUi() },
             "Find / change TV" to {
                 forceSetup = true
                 showPages()
@@ -523,47 +529,40 @@ class MainActivity : Activity() {
         }.show()
     }
 
+    private fun startRecordingUi() {
+        AlertDialog.Builder(this)
+            .setTitle("Record headphones sequence")
+            .setMessage(
+                "Turn your headphones on and start from the TV's home screen or live TV.\n\n" +
+                    "Then use the Remote tab to open Settings, go to Sound, Sound Out, Bluetooth device, and connect " +
+                    "your headphones. Press one button at a time and let each screen appear before the next press. " +
+                    "Use buttons only, not the touchpad.\n\n" +
+                    "Tap the red bar at the top when you're done."
+            )
+            .setPositiveButton("Start") { _, _ ->
+                TvClient.startRecording()
+                current = 0
+                refresh()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun finishRecording() {
+        val n = TvClient.stopRecording()
+        toast(
+            if (n > 0) "Saved $n steps. The headphones button will now replay them."
+            else "Nothing was recorded, so nothing was saved."
+        )
+        refresh()
+    }
+
     private fun showLog() {
         AlertDialog.Builder(this)
             .setTitle("Log")
             .setMessage(TvClient.logText().ifEmpty { "Nothing yet" })
             .setPositiveButton("OK", null)
             .show()
-    }
-
-    private fun chooseHeadphones() {
-        TvClient.listBluetoothDevices { devices, err ->
-            runOnUiThread {
-                if (devices == null) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Headphones")
-                        .setMessage(
-                            "The TV wouldn't share its Bluetooth device list ($err).\n\n" +
-                                "The Headphones button will still switch the TV's sound to Bluetooth, but you'll need to " +
-                                "connect the headphones on the TV yourself.\n\n" +
-                                "If you've just updated the app, choose Pair again from the TV menu first."
-                        )
-                        .setPositiveButton("OK", null)
-                        .show()
-                } else if (devices.isEmpty()) {
-                    toast("The TV has no paired Bluetooth devices")
-                } else {
-                    val names = devices.map { if (it.connected) it.name + " (connected)" else it.name } +
-                        "None (just switch sound output)"
-                    AlertDialog.Builder(this).setTitle("Your headphones").setItems(names.toTypedArray()) { _, i ->
-                        if (i < devices.size) {
-                            Prefs.setStr(this, "hpAddr", devices[i].address)
-                            Prefs.setStr(this, "hpName", devices[i].name)
-                            toast("Headphones set to " + devices[i].name)
-                        } else {
-                            Prefs.setStr(this, "hpAddr", "")
-                            Prefs.setStr(this, "hpName", "")
-                            toast("Headphones cleared")
-                        }
-                    }.show()
-                }
-            }
-        }
     }
 
     private fun chooseInput() {
