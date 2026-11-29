@@ -24,6 +24,8 @@ typealias Reply = (Boolean, JSONObject) -> Unit
 
 enum class TvState { NOT_SET_UP, CONNECTING, PAIRING, CONNECTED, OFFLINE }
 
+data class TvInput(val id: String, val label: String, val connected: Boolean)
+
 /**
  * The TV's certificate is self-signed, so instead of trusting everything we remember its fingerprint the
  * first time we pair and only trust that one afterwards.
@@ -263,13 +265,35 @@ object TvClient {
         return launch(id)
     }
 
-    fun showInputs() {
+    /** Asks the TV which inputs it has. [done] gets null if that failed. It runs on a background thread. */
+    fun listInputs(done: (List<TvInput>?) -> Unit) {
         if (state != TvState.CONNECTED) {
             kick()
+            done(null)
             return
         }
-        request("ssap://com.webos.applicationManager/launch", JSONObject().put("id", "com.webos.app.inputpicker")) { ok, _ ->
-            if (!ok) button("INPUT_HUB")
+        val sent = request("ssap://tv/getExternalInputList") { ok, p ->
+            val arr = p.optJSONArray("devices")
+            if (!ok || arr == null) {
+                logIt("Input list failed: " + p.optString("error"))
+                done(null)
+            } else {
+                val list = ArrayList<TvInput>()
+                for (i in 0 until arr.length()) {
+                    val d = arr.optJSONObject(i) ?: continue
+                    val id = d.optString("id")
+                    if (id.isEmpty()) continue
+                    list.add(TvInput(id, d.optString("label").ifEmpty { id }, d.optBoolean("connected", false)))
+                }
+                done(list)
+            }
+        }
+        if (!sent) done(null)
+    }
+
+    fun switchInput(id: String) {
+        request("ssap://tv/switchInput", JSONObject().put("inputId", id)) { ok, p ->
+            if (!ok) logIt("Switch input failed: " + p.optString("error"))
         }
     }
 
@@ -560,23 +584,38 @@ object TvClient {
                 val a = arr.optJSONObject(i) ?: continue
                 if (!a.optString("title").lowercase().contains(needle)) continue
                 val url = a.optString("largeIcon").ifEmpty { a.optString("icon") }
-                if (url.startsWith("http")) loadIcon(kind, url)
+                if (url.startsWith("http")) {
+                    loadIcon(kind, url)
+                } else {
+                    logIt("Icon for $kind is not a web address: " + url.take(90))
+                }
                 break
             }
         }
     }
 
     private fun loadIcon(kind: String, url: String) {
+        logIt("Icon for $kind: " + url.take(90))
         Thread {
             try {
-                plain.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                    val bmp = BitmapFactory.decodeStream(resp.body?.byteStream())
-                    if (bmp != null) {
-                        icons[kind] = bmp
-                        main.post { onChange?.invoke() }
+                // Addresses on the TV itself use the pinned connection; anything else uses a plain client.
+                val host = android.net.Uri.parse(url).host
+                val c = if (host == Prefs.str(app, "ip")) client else plain
+                c.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        logIt("Icon $kind: HTTP " + resp.code)
+                    } else {
+                        val bmp = BitmapFactory.decodeStream(resp.body?.byteStream())
+                        if (bmp != null) {
+                            icons[kind] = bmp
+                            main.post { onChange?.invoke() }
+                        } else {
+                            logIt("Icon $kind: not an image")
+                        }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                logIt("Icon $kind failed: " + (e.message ?: e.javaClass.simpleName))
             }
         }.start()
     }

@@ -28,7 +28,7 @@ class DpadView(ctx: Context) : View(ctx) {
     private var r = 0f
 
     private val bodyP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#3A3A3A") }
-    private val okP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1677FF") }
+    private val okP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#5A5A5A") }
     private val whiteP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val hiP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x44FFFFFF }
     private val textP = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var ipEdit: EditText
 
     private val appViews = HashMap<String, Pair<ImageView, TextView>>()
+    private val localIcons = HashSet<String>()
     private var current = 0
     private var forceSetup = false
     private var scanning = false
@@ -130,10 +131,10 @@ class MainActivity : Activity() {
         return b
     }
 
-    private fun iconKey(kind: Int, name: String, desc: String): View =
+    private fun iconKey(kind: Int, name: String, desc: String, repeat: Boolean = false): View =
         IconButton(this, kind, col("#3A3A3A")).apply {
             contentDescription = desc
-            bindKey(this, name, false)
+            bindKey(this, name, repeat)
         }
 
     private fun colourBtn(hex: String, name: String, desc: String): View = View(this).apply {
@@ -162,6 +163,14 @@ class MainActivity : Activity() {
         }
         f.addView(img, FrameLayout.LayoutParams(MATCH, MATCH))
         appViews[kind] = Pair(img, tile)
+        // Optional: drop icon_iplayer.png, icon_emby.png, icon_netflix.png into res/drawable to use your own artwork.
+        val resId = resources.getIdentifier("icon_$kind", "drawable", packageName)
+        if (resId != 0) {
+            img.setImageResource(resId)
+            img.visibility = View.VISIBLE
+            tile.visibility = View.GONE
+            localIcons.add(kind)
+        }
         f.setOnClickListener {
             buzz(it)
             if (!TvClient.launchApp(kind)) {
@@ -280,12 +289,18 @@ class MainActivity : Activity() {
                 if (hint.isNotEmpty()) toast(hint)
             }
         }
+        val tvBtn = IconButton(this, IconButton.ANTENNA, col("#3A3A3A")).apply {
+            contentDescription = "TV"
+            setOnClickListener {
+                buzz(it)
+                TvClient.launch("com.webos.app.livetv")
+            }
+        }
         page.addView(
             row(
-                1f, power,
-                act("TV") { TvClient.launch("com.webos.app.livetv") },
-                act("Input") { TvClient.showInputs() },
-                key("Settings", "MENU", 14f)
+                1f, power, tvBtn,
+                act("Input") { chooseInput() },
+                iconKey(IconButton.SETTINGS, "MENU", "Settings")
             )
         )
 
@@ -314,9 +329,9 @@ class MainActivity : Activity() {
         )
 
         val volume = rocker(
-            key("Vol +", "VOLUMEUP", repeat = true),
-            key("Mute", "MUTE"),
-            key("Vol -", "VOLUMEDOWN", repeat = true)
+            iconKey(IconButton.VOL_UP, "VOLUMEUP", "Volume up", repeat = true),
+            iconKey(IconButton.MUTE, "MUTE", "Mute"),
+            iconKey(IconButton.VOL_DOWN, "VOLUMEDOWN", "Volume down", repeat = true)
         )
         val dpad = DpadView(this).apply { onKey = { name -> TvClient.button(name) } }
         val channel = rocker(
@@ -368,9 +383,9 @@ class MainActivity : Activity() {
             rowFixed(
                 48,
                 key("Home", "HOME"),
-                key("Vol -", "VOLUMEDOWN", repeat = true),
-                key("Mute", "MUTE"),
-                key("Vol +", "VOLUMEUP", repeat = true)
+                iconKey(IconButton.VOL_DOWN, "VOLUMEDOWN", "Volume down", repeat = true),
+                iconKey(IconButton.MUTE, "MUTE", "Mute"),
+                iconKey(IconButton.VOL_UP, "VOLUMEUP", "Volume up", repeat = true)
             )
         )
         return page
@@ -456,7 +471,7 @@ class MainActivity : Activity() {
 
         for ((kind, views) in appViews) {
             val bmp = TvClient.icons[kind]
-            if (bmp != null) {
+            if (bmp != null && kind !in localIcons) {
                 views.first.setImageBitmap(bmp)
                 views.first.visibility = View.VISIBLE
                 views.second.visibility = View.GONE
@@ -495,6 +510,24 @@ class MainActivity : Activity() {
                 else -> {}
             }
         }.show()
+    }
+
+    private fun chooseInput() {
+        TvClient.listInputs { inputs ->
+            runOnUiThread {
+                if (inputs == null) {
+                    toast("Couldn't get the input list")
+                } else if (inputs.isEmpty()) {
+                    toast("The TV reported no inputs")
+                } else {
+                    val sorted = inputs.sortedByDescending { it.connected }
+                    val labels = sorted.map { if (it.connected) it.label else it.label + " (nothing connected)" }.toTypedArray()
+                    AlertDialog.Builder(this).setTitle("Input").setItems(labels) { _, i ->
+                        TvClient.switchInput(sorted[i].id)
+                    }.show()
+                }
+            }
+        }
     }
 
     private fun scan() {
