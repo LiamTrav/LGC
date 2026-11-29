@@ -10,6 +10,11 @@ object Prefs {
         sp(c).edit().putString(k, v).apply()
     }
 
+    fun int(c: Context, k: String, def: Int): Int = sp(c).getInt(k, def)
+    fun setInt(c: Context, k: String, v: Int) {
+        sp(c).edit().putInt(k, v).apply()
+    }
+
     fun bool(c: Context, k: String, def: Boolean): Boolean = sp(c).getBoolean(k, def)
     fun setBool(c: Context, k: String, v: Boolean) {
         sp(c).edit().putBoolean(k, v).apply()

@@ -213,12 +213,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         TvClient.onChange = { refresh() }
+        TvClient.onNotice = { toast(it) }
         TvClient.start()
         refresh()
     }
 
     override fun onStop() {
         TvClient.onChange = null
+        TvClient.onNotice = null
         TvClient.stop()
         handler.removeCallbacksAndMessages(null)
         super.onStop()
@@ -264,10 +266,10 @@ class MainActivity : Activity() {
             textSize = 12f
             setTextColor(col("#CFCFCF"))
             gravity = Gravity.END
-            setPadding(dp(8), dp(8), dp(8), dp(6))
+            setPadding(dp(8), dp(4), dp(8), dp(8))
             setOnClickListener { showMenu() }
         }
-        root.addView(statusView, MATCH, WRAP)
+        root.addView(statusView, 0, LinearLayout.LayoutParams(MATCH, WRAP))
 
         remotePage = remotePage()
         pointerPage = pointerPage()
@@ -296,10 +298,18 @@ class MainActivity : Activity() {
                 TvClient.launch("com.webos.app.livetv")
             }
         }
+        val hpBtn = IconButton(this, IconButton.HEADPHONES, col("#3A3A3A")).apply {
+            contentDescription = "Headphones"
+            setOnClickListener {
+                buzz(it)
+                toast(TvClient.headphones())
+            }
+        }
         page.addView(
             row(
                 1f, power, tvBtn,
                 act("Input") { chooseInput() },
+                hpBtn,
                 iconKey(IconButton.SETTINGS, "MENU", "Settings")
             )
         )
@@ -482,34 +492,78 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ TV menu and setup
 
+    private val speeds = listOf("Slow" to 3, "Medium" to 5, "Fast" to 10)
+
     private fun showMenu() {
         val inverted = Prefs.bool(this, "invScroll", false)
-        val items = arrayOf(
-            "Reconnect now",
-            "Wake TV",
-            "Find / change TV",
-            "Pair again",
-            "Scroll direction: " + if (inverted) "inverted" else "normal",
-            "Show log"
+        val cur = Prefs.int(this, "scrollUnit", 5)
+        val idx = speeds.indexOfFirst { it.second == cur }.coerceAtLeast(0)
+        val hp = Prefs.str(this, "hpName")
+        val items = listOf<Pair<String, () -> Unit>>(
+            "Reconnect now" to { TvClient.connect() },
+            "Wake TV" to { toast(TvClient.wake()) },
+            "Choose headphones" + (if (hp.isNotEmpty()) " ($hp)" else "") to { chooseHeadphones() },
+            "Find / change TV" to {
+                forceSetup = true
+                showPages()
+            },
+            "Pair again" to { TvClient.pairAgain() },
+            "Scroll speed: " + speeds[idx].first to {
+                val n = speeds[(idx + 1) % speeds.size]
+                Prefs.setInt(this, "scrollUnit", n.second)
+                toast("Scroll speed: " + n.first)
+            },
+            "Scroll direction: " + (if (inverted) "inverted" else "normal") to {
+                Prefs.setBool(this, "invScroll", !inverted)
+            },
+            "Show log" to { showLog() }
         )
-        AlertDialog.Builder(this).setTitle("TV").setItems(items) { _, which ->
-            when (which) {
-                0 -> TvClient.connect()
-                1 -> toast(TvClient.wake())
-                2 -> {
-                    forceSetup = true
-                    showPages()
-                }
-                3 -> TvClient.pairAgain()
-                4 -> Prefs.setBool(this, "invScroll", !inverted)
-                5 -> AlertDialog.Builder(this)
-                    .setTitle("Log")
-                    .setMessage(TvClient.logText().ifEmpty { "Nothing yet" })
-                    .setPositiveButton("OK", null)
-                    .show()
-                else -> {}
-            }
+        AlertDialog.Builder(this).setTitle("TV").setItems(items.map { it.first }.toTypedArray()) { _, i ->
+            items[i].second()
         }.show()
+    }
+
+    private fun showLog() {
+        AlertDialog.Builder(this)
+            .setTitle("Log")
+            .setMessage(TvClient.logText().ifEmpty { "Nothing yet" })
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun chooseHeadphones() {
+        TvClient.listBluetoothDevices { devices, err ->
+            runOnUiThread {
+                if (devices == null) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Headphones")
+                        .setMessage(
+                            "The TV wouldn't share its Bluetooth device list ($err).\n\n" +
+                                "The Headphones button will still switch the TV's sound to Bluetooth, but you'll need to " +
+                                "connect the headphones on the TV yourself.\n\n" +
+                                "If you've just updated the app, choose Pair again from the TV menu first."
+                        )
+                        .setPositiveButton("OK", null)
+                        .show()
+                } else if (devices.isEmpty()) {
+                    toast("The TV has no paired Bluetooth devices")
+                } else {
+                    val names = devices.map { if (it.connected) it.name + " (connected)" else it.name } +
+                        "None (just switch sound output)"
+                    AlertDialog.Builder(this).setTitle("Your headphones").setItems(names.toTypedArray()) { _, i ->
+                        if (i < devices.size) {
+                            Prefs.setStr(this, "hpAddr", devices[i].address)
+                            Prefs.setStr(this, "hpName", devices[i].name)
+                            toast("Headphones set to " + devices[i].name)
+                        } else {
+                            Prefs.setStr(this, "hpAddr", "")
+                            Prefs.setStr(this, "hpName", "")
+                            toast("Headphones cleared")
+                        }
+                    }.show()
+                }
+            }
+        }
     }
 
     private fun chooseInput() {

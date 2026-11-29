@@ -10,9 +10,6 @@ import android.view.View
 import kotlin.math.abs
 import kotlin.math.max
 
-/** How far the TV scrolls for each step of finger movement. Adjust if scrolling feels too fast or slow. */
-const val SCROLL_UNIT = 10
-
 /**
  * One finger: move the pointer. Tap: select. Two-finger tap: Back. Two-finger drag: scroll.
  */
@@ -29,6 +26,7 @@ class TouchpadView(ctx: Context) : View(ctx) {
     private var remY = 0f
     private var scrollAcc = 0f
     private var sign = 1
+    private var unit = 5
     private val scrollStep = 28f
 
     private val paint = Paint().apply {
@@ -88,6 +86,7 @@ class TouchpadView(ctx: Context) : View(ctx) {
                 remY = 0f
                 scrollAcc = 0f
                 sign = if (Prefs.bool(context, "invScroll", false)) -1 else 1
+                unit = Prefs.int(context, "scrollUnit", 5)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 maxPointers = max(maxPointers, e.pointerCount)
@@ -111,7 +110,7 @@ class TouchpadView(ctx: Context) : View(ctx) {
                     scrollAcc += dy
                     val steps = (scrollAcc / scrollStep).toInt()
                     if (steps != 0) {
-                        TvClient.scroll(0, steps * SCROLL_UNIT * sign)
+                        TvClient.scroll(0, steps * unit * sign)
                         scrollAcc -= steps * scrollStep
                     }
                 } else {
@@ -140,6 +139,7 @@ class ScrollStrip(ctx: Context) : View(ctx) {
     private var lastY = 0f
     private var acc = 0f
     private var sign = 1
+    private var unit = 5
     private val step = 22f
 
     private val paint = Paint().apply {
@@ -171,13 +171,14 @@ class ScrollStrip(ctx: Context) : View(ctx) {
                 lastY = e.y
                 acc = 0f
                 sign = if (Prefs.bool(context, "invScroll", false)) -1 else 1
+                unit = Prefs.int(context, "scrollUnit", 5)
             }
             MotionEvent.ACTION_MOVE -> {
                 acc += e.y - lastY
                 lastY = e.y
                 val steps = (acc / step).toInt()
                 if (steps != 0) {
-                    TvClient.scroll(0, steps * SCROLL_UNIT * sign)
+                    TvClient.scroll(0, steps * unit * sign)
                     acc -= steps * step
                 }
             }
