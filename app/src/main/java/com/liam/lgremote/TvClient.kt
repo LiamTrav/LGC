@@ -3,6 +3,8 @@ package com.liam.lgremote
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import okhttp3.OkHttpClient
@@ -120,7 +122,7 @@ object TvClient {
         OkHttpClient.Builder()
             .sslSocketFactory(ctx.socketFactory, trust)
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(10, TimeUnit.SECONDS)
             .build()
@@ -136,7 +138,8 @@ object TvClient {
     private var pairingFailed = false
     private var pointerAsking = false
     private var tvOff = false
-    private var retryMs = 1000L
+    private var retryMs = 400L
+    private var networkWatched = false
     private var reqId = 0
 
     private val log = java.util.ArrayDeque<String>()
@@ -151,6 +154,7 @@ object TvClient {
 
     fun setup(ctx: Context) {
         if (!::app.isInitialized) app = ctx.applicationContext
+        watchNetwork()
         if (Prefs.str(app, "ip").isNotEmpty() && state == TvState.NOT_SET_UP) {
             state = TvState.OFFLINE
             modelName = Prefs.str(app, "model")
@@ -162,6 +166,7 @@ object TvClient {
         synchronized(lock) {
             active = true
             pairingFailed = false
+            retryMs = 400L
             connectLocked()
         }
     }
@@ -185,6 +190,7 @@ object TvClient {
     fun connect() {
         synchronized(lock) {
             pairingFailed = false
+            retryMs = 400L
             if (state == TvState.OFFLINE || state == TvState.NOT_SET_UP) connectLocked()
         }
     }
@@ -458,6 +464,28 @@ object TvClient {
 
     // ------------------------------------------------------------ connection
 
+    /** When the phone's network comes up (for example just after unlocking), try the TV straight away. */
+    private fun watchNetwork() {
+        if (networkWatched) return
+        networkWatched = true
+        try {
+            val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    synchronized(lock) {
+                        if (active && !pairingFailed && state == TvState.OFFLINE) {
+                            logIt("Network available, retrying now")
+                            retryMs = 400L
+                            main.removeCallbacks(retry)
+                            main.post(retry)
+                        }
+                    }
+                }
+            })
+        } catch (_: Exception) {
+        }
+    }
+
     private fun set(s: TvState, m: String) {
         state = s
         message = m
@@ -542,7 +570,7 @@ object TvClient {
     private fun scheduleRetry() {
         main.removeCallbacks(retry)
         main.postDelayed(retry, retryMs)
-        retryMs = minOf(retryMs * 2, 8000L)
+        retryMs = minOf(retryMs * 2, 5000L)
     }
 
     private fun registerMessage(): String {
@@ -596,7 +624,7 @@ object TvClient {
                 if (key.isNotEmpty()) Prefs.setStr(app, "key", key)
                 val seen = trust.seen
                 if (seen != null && Prefs.str(app, "pin").isEmpty()) Prefs.setStr(app, "pin", seen)
-                retryMs = 1000L
+                retryMs = 400L
                 tvOff = false
                 logIt("Registered")
                 set(TvState.CONNECTED, "Connected")
