@@ -1,12 +1,15 @@
 package com.liam.lgremote
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -208,12 +211,31 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         TvClient.setup(this)
         setContentView(buildUi())
+        // Lets the "LG Remote is ready" notification show. The connection still works without it.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (e: Exception) {
+        "?"
+    }
+
+    /** Starts the foreground service that keeps the TV connection alive while the screen is off. */
+    private fun ensureService() {
+        if (TvClient.hasTv()) KeepAliveService.start(this)
     }
 
     override fun onStart() {
         super.onStart()
         TvClient.onChange = { refresh() }
         TvClient.onNotice = { toast(it) }
+        ensureService()
         TvClient.start()
         refresh()
     }
@@ -221,7 +243,8 @@ class MainActivity : Activity() {
     override fun onStop() {
         TvClient.onChange = null
         TvClient.onNotice = null
-        TvClient.stop()
+        // With the service running, keep the connection open; otherwise behave as before.
+        if (KeepAliveService.active) TvClient.uiPaused() else TvClient.stop()
         handler.removeCallbacksAndMessages(null)
         super.onStop()
     }
@@ -524,7 +547,14 @@ class MainActivity : Activity() {
             },
             "Show log" to { showLog() }
         )
-        AlertDialog.Builder(this).setTitle("TV").setItems(items.map { it.first }.toTypedArray()) { _, i ->
+        val title = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(24), dp(18), dp(24), dp(6))
+            addView(tv("TV", 20f).apply { setTypeface(typeface, Typeface.BOLD) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(tv("v" + versionName(), 12f, col("#BDBDBD")))
+        }
+        AlertDialog.Builder(this).setCustomTitle(title).setItems(items.map { it.first }.toTypedArray()) { _, i ->
             items[i].second()
         }.show()
     }
@@ -611,6 +641,7 @@ class MainActivity : Activity() {
     private fun pick(ip: String) {
         forceSetup = false
         TvClient.useTv(ip)
+        ensureService()
         refresh()
     }
 }

@@ -135,6 +135,10 @@ object TvClient {
     private var pointerWs: WebSocket? = null
     private var gen = 0
     private var active = false
+
+    /** True while the app is on screen. Background reconnects behave more quietly (see connectLocked). */
+    @Volatile
+    private var uiVisible = false
     private var pairingFailed = false
     private var pointerAsking = false
     private var tvOff = false
@@ -164,6 +168,7 @@ object TvClient {
     /** Call when the app comes on screen. */
     fun start() {
         synchronized(lock) {
+            uiVisible = true
             active = true
             pairingFailed = false
             retryMs = 400L
@@ -174,6 +179,7 @@ object TvClient {
     /** Call when the app goes off screen. */
     fun stop() {
         synchronized(lock) {
+            uiVisible = false
             active = false
             recording = false
             rec.clear()
@@ -183,6 +189,46 @@ object TvClient {
             main.removeCallbacks(retry)
             closeLocked()
             if (state != TvState.NOT_SET_UP) set(TvState.OFFLINE, "Paused")
+        }
+    }
+
+    /**
+     * The app went off screen but the keep-alive service is holding the connection open.
+     * Cancels anything that only makes sense with the screen on, and leaves the sockets alone.
+     */
+    fun uiPaused() {
+        synchronized(lock) {
+            uiVisible = false
+            recording = false
+            rec.clear()
+            macroRunning = false
+            main.removeCallbacks(macroStep)
+        }
+    }
+
+    /** The keep-alive service is ending. Disconnects unless the app is on screen. */
+    fun release() {
+        if (!uiVisible) stop()
+    }
+
+    fun uiVisibleNow(): Boolean = uiVisible
+
+    /** True once a TV address has been saved. */
+    fun hasTv(): Boolean = Prefs.str(app, "ip").isNotEmpty()
+
+    /**
+     * Screen turned on or phone unlocked. If we are offline, retry straight away with the backoff reset,
+     * so the connection is usually back before the app is opened.
+     */
+    fun wakeUp() {
+        synchronized(lock) {
+            if (!::app.isInitialized || !active || pairingFailed) return
+            if (state == TvState.OFFLINE) {
+                logIt("Screen on, reconnecting now")
+                retryMs = 400L
+                main.removeCallbacks(retry)
+                main.post(retry)
+            }
         }
     }
 
@@ -522,6 +568,11 @@ object TvClient {
             return
         }
         if (state == TvState.CONNECTING || state == TvState.PAIRING || state == TvState.CONNECTED) return
+        if (!uiVisible && Prefs.str(app, "key").isEmpty()) {
+            // Never start a first-time pairing in the background: it would pop a prompt up on the TV.
+            set(TvState.OFFLINE, "Open the app to pair")
+            return
+        }
         main.removeCallbacks(retry)
         gen++
         val g = gen
@@ -570,7 +621,7 @@ object TvClient {
     private fun scheduleRetry() {
         main.removeCallbacks(retry)
         main.postDelayed(retry, retryMs)
-        retryMs = minOf(retryMs * 2, 5000L)
+        retryMs = minOf(retryMs * 2, if (uiVisible) 5000L else 30000L)
     }
 
     private fun registerMessage(): String {
@@ -633,7 +684,13 @@ object TvClient {
             "error" -> {
                 val err = o.optString("error")
                 logIt("Registration refused: $err")
-                if (err.startsWith("401") && Prefs.str(app, "key").isNotEmpty()) {
+                if (err.startsWith("401") && Prefs.str(app, "key").isNotEmpty() && !uiVisible) {
+                    // Don't re-pair behind the user's back: wait until the app is opened.
+                    pairingFailed = true
+                    gen++
+                    closeLocked()
+                    set(TvState.OFFLINE, "Pairing needs renewing. Open the app to continue.")
+                } else if (err.startsWith("401") && Prefs.str(app, "key").isNotEmpty()) {
                     // The TV no longer knows our key. Forget it and pair again.
                     Prefs.setStr(app, "key", "")
                     gen++
