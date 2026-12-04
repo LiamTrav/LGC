@@ -29,6 +29,7 @@ class IconButton(ctx: Context, private val kind: Int, bg: Int) : View(ctx) {
         const val SETTINGS = 9
         const val ANTENNA = 10
         const val HEADPHONES = 11
+        const val KEYBOARD = 12
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -127,6 +128,15 @@ class IconButton(ctx: Context, private val kind: Int, bg: Int) : View(ctx) {
                 canvas.drawArc(oval, 180f, 180f, false, stroke)
                 canvas.drawRoundRect(cx - s * 1.5f, cy - s * 0.1f, cx - s * 0.85f, cy + s * 0.95f, s * 0.2f, s * 0.2f, fill)
                 canvas.drawRoundRect(cx + s * 0.85f, cy - s * 0.1f, cx + s * 1.5f, cy + s * 0.95f, s * 0.2f, s * 0.2f, fill)
+            }
+            KEYBOARD -> {
+                stroke.strokeWidth = s * 0.24f
+                oval.set(cx - s * 1.5f, cy - s * 0.95f, cx + s * 1.5f, cy + s * 0.95f)
+                canvas.drawRoundRect(oval, s * 0.25f, s * 0.25f, stroke)
+                for (i in -1..1) for (j in -1..0) {
+                    canvas.drawCircle(cx + i * s * 0.75f, cy + j * s * 0.5f, s * 0.12f, fill)
+                }
+                canvas.drawLine(cx - s * 0.7f, cy + s * 0.5f, cx + s * 0.7f, cy + s * 0.5f, stroke)
             }
             ANTENNA -> {
                 stroke.strokeWidth = s * 0.24f

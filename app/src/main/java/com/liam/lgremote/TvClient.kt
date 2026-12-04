@@ -296,6 +296,27 @@ object TvClient {
         if (p != null) p.send("type:click\n\n") else button("ENTER")
     }
 
+    /** Types [text] into the text field that is focused on the TV, then optionally presses Enter. */
+    fun sendText(text: String, enter: Boolean = true) {
+        if (state != TvState.CONNECTED) {
+            kick()
+            return
+        }
+        if (text.isNotEmpty()) {
+            request("ssap://com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0)) { ok, p ->
+                if (!ok) {
+                    logIt("Text failed: " + p.optString("error"))
+                    notice("Open a text field on the TV first")
+                }
+            }
+        }
+        if (enter) request("ssap://com.webos.service.ime/sendEnterKey")
+    }
+
+    fun backspace() {
+        request("ssap://com.webos.service.ime/deleteCharacters", JSONObject().put("count", 1))
+    }
+
     fun scroll(dx: Int, dy: Int) {
         pointerWs?.send("type:scroll\ndx:$dx\ndy:$dy\n\n")
     }

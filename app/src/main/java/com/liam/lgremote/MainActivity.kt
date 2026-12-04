@@ -19,9 +19,12 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -47,6 +50,7 @@ class MainActivity : Activity() {
     private lateinit var scanList: LinearLayout
     private lateinit var scanStatus: TextView
     private lateinit var ipEdit: EditText
+    private lateinit var tvText: EditText
 
     private val appViews = HashMap<String, Pair<ImageView, TextView>>()
     private val localIcons = HashSet<String>()
@@ -405,13 +409,39 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(MATCH, 0, 1f).apply { setMargins(0, dp(4), 0, dp(4)) }
         }
         page.addView(pad)
-        page.addView(
-            rowFixed(
-                56,
-                act("Click", 16f) { TvClient.click() },
-                key("Back", "BACK", 16f)
-            )
-        )
+        tvText = EditText(this).apply {
+            hint = "Type here. Enter sends it to the TV"
+            setHintTextColor(col("#808080"))
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            setSingleLine()
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            background = rr(col("#1E1E1E"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            setOnEditorActionListener { _, _, _ ->
+                TvClient.sendText(text.toString())
+                setText("")
+                true
+            }
+            setOnKeyListener { _, code, ev ->
+                if (code == KeyEvent.KEYCODE_DEL && ev.action == KeyEvent.ACTION_DOWN && text.isEmpty()) {
+                    TvClient.backspace()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        page.addView(tvText, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(5), dp(4), dp(5), dp(4)) })
+        val kbBtn = IconButton(this, IconButton.KEYBOARD, col("#3A3A3A")).apply {
+            contentDescription = "Keyboard"
+            setOnClickListener {
+                buzz(it)
+                toggleTvKeyboard()
+            }
+        }
+        page.addView(rowFixed(56, kbBtn, key("Back", "BACK", 16f)))
         page.addView(
             rowFixed(
                 48,
@@ -464,8 +494,21 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ state
 
+    private fun toggleTvKeyboard() {
+        val imm = getSystemService(InputMethodManager::class.java)
+        if (tvText.visibility == View.VISIBLE) {
+            tvText.visibility = View.GONE
+            imm.hideSoftInputFromWindow(tvText.windowToken, 0)
+        } else {
+            tvText.visibility = View.VISIBLE
+            tvText.requestFocus()
+            tvText.post { imm.showSoftInput(tvText, InputMethodManager.SHOW_IMPLICIT) }
+        }
+    }
+
     private fun showPages() {
         val setup = TvClient.state == TvState.NOT_SET_UP || forceSetup
+        if ((setup || current != 1) && ::tvText.isInitialized && tvText.visibility == View.VISIBLE) toggleTvKeyboard()
         setupPage.visibility = if (setup) View.VISIBLE else View.GONE
         remotePage.visibility = if (!setup && current == 0) View.VISIBLE else View.GONE
         pointerPage.visibility = if (!setup && current == 1) View.VISIBLE else View.GONE
